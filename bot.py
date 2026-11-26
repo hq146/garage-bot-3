@@ -7,7 +7,8 @@ import os
 import random
 import re
 import io
-from vk_bridge import vk_longpoll_loop, post_to_vk_wall
+from vk_bridge 
+import vk_longpoll_loop, post_to_vk_wall
 
 import aiohttp
 import asyncpg
