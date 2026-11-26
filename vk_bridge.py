@@ -1,24 +1,19 @@
+# ==================== VK BRIDGE (НАЧАЛО) ====================
 import asyncio
 import html
+import io
 import json
 import logging
 import os
 import random
 import re
 from typing import Optional
-
 import aiohttp
 
 VK_API_VERSION = "5.199"
-VK_GROUP_TOKEN = os.getenv("VK_GROUP_TOKEN", "")
-VK_USER_TOKEN = os.getenv("VK_USER_TOKEN", "")
-VK_GROUP_ID = os.getenv("VK_GROUP_ID", "")
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+_vk_user_topic: dict[int, str] = {}
 
-# Простое хранение выбранного раздела для контекста заявки
-_user_topic: dict[int, str] = {}
-
-MAIN_KEYBOARD = json.dumps(
+VK_MAIN_KEYBOARD = json.dumps(
     {
         "one_time": False,
         "buttons": [
@@ -35,7 +30,7 @@ MAIN_KEYBOARD = json.dumps(
     ensure_ascii=False,
 )
 
-MENU_REPLIES = {
+VK_MENU_REPLIES = {
     "начать": (
         "Привет! Это «Гараж» — автозапчасти, масла и шины в Луганске.\n\n"
         "Выберите раздел кнопкой ниже или сразу напишите, что нужно на машину — "
@@ -68,15 +63,25 @@ MENU_REPLIES = {
 }
 
 
-async def vk_call(
+def _vk_cfg():
+    group_token = os.getenv("VK_GROUP_TOKEN", "").strip()
+    user_token = os.getenv("VK_USER_TOKEN", "").strip()
+    group_id = os.getenv("VK_GROUP_ID", "").strip().lstrip("-")
+    admin_raw = os.getenv("ADMIN_ID", "0").strip()
+    admin_id = int(admin_raw) if admin_raw.lstrip("-").isdigit() else 0
+    return group_token, user_token, group_id, admin_id
+
+
+async def _vk_call(
     session: aiohttp.ClientSession,
     method: str,
     params: dict,
     token: Optional[str] = None,
 ) -> dict:
+    group_token, _, _, _ = _vk_cfg()
     payload = {
         **params,
-        "access_token": token or VK_GROUP_TOKEN,
+        "access_token": token or group_token,
         "v": VK_API_VERSION,
     }
     async with session.post(f"https://api.vk.com/method/{method}", data=payload, timeout=30) as resp:
@@ -86,24 +91,21 @@ async def vk_call(
         return data
 
 
-async def vk_send_message(
-    session: aiohttp.ClientSession,
-    peer_id: int,
-    text: str,
-    keyboard: Optional[str] = MAIN_KEYBOARD,
-) -> None:
-    params = {
-        "peer_id": peer_id,
-        "random_id": random.randint(1, 2_147_483_647),
-        "message": text,
-    }
-    if keyboard:
-        params["keyboard"] = keyboard
-    await vk_call(session, "messages.send", params)
+async def _vk_send(session: aiohttp.ClientSession, peer_id: int, text: str) -> None:
+    await _vk_call(
+        session,
+        "messages.send",
+        {
+            "peer_id": peer_id,
+            "random_id": random.randint(1, 2_147_483_647),
+            "message": text,
+            "keyboard": VK_MAIN_KEYBOARD,
+        },
+    )
 
 
-async def get_vk_user_name(session: aiohttp.ClientSession, user_id: int) -> str:
-    data = await vk_call(session, "users.get", {"user_ids": user_id})
+async def _vk_user_name(session: aiohttp.ClientSession, user_id: int) -> str:
+    data = await _vk_call(session, "users.get", {"user_ids": user_id})
     users = data.get("response") or []
     if users:
         u = users[0]
@@ -111,7 +113,8 @@ async def get_vk_user_name(session: aiohttp.ClientSession, user_id: int) -> str:
     return f"id{user_id}"
 
 
-async def handle_vk_message(session: aiohttp.ClientSession, tg_bot, msg: dict) -> None:
+async def _vk_handle_message(session: aiohttp.ClientSession, tg_bot, msg: dict) -> None:
+    _, _, group_id, admin_id = _vk_cfg()
     user_id = msg.get("from_id", 0)
     if user_id <= 0:
         return
@@ -119,51 +122,46 @@ async def handle_vk_message(session: aiohttp.ClientSession, tg_bot, msg: dict) -
     text = (msg.get("text") or "").strip()
     key = text.lower()
 
-    if key in MENU_REPLIES:
+    if key in VK_MENU_REPLIES:
         if key in ("подбор по vin", "комплекты то", "шины"):
-            _user_topic[user_id] = text
-        await vk_send_message(session, user_id, MENU_REPLIES[key], MAIN_KEYBOARD)
+            _vk_user_topic[user_id] = text
+        await _vk_send(session, user_id, VK_MENU_REPLIES[key])
         return
 
-    # Любое обычное сообщение клиента пересылаем в Telegram админу
-    topic = _user_topic.pop(user_id, "Сообщение из ЛС")
-    user_name = await get_vk_user_name(session, user_id)
-    dialog_url = f"https://vk.com/gim{VK_GROUP_ID}?sel={user_id}"
+    topic = _vk_user_topic.pop(user_id, "Сообщение из ЛС")
+    user_name = await _vk_user_name(session, user_id)
+    dialog_url = f"https://vk.com/gim{group_id}?sel={user_id}"
 
-    safe_name = html.escape(user_name)
-    safe_topic = html.escape(topic)
-    safe_text = html.escape(text or "[вложение без текста]")
-
-    if ADMIN_ID:
+    if admin_id:
         tg_text = (
-            f"📩 <b>Заявка из ВК ({safe_topic})</b>\n"
-            f"👤 <b>Клиент:</b> {safe_name}\n"
-            f"💬 <b>Текст:</b>\n{safe_text}\n\n"
+            f"📩 <b>Заявка из ВК ({html.escape(topic)})</b>\n"
+            f"👤 <b>Клиент:</b> {html.escape(user_name)}\n"
+            f"💬 <b>Текст:</b>\n{html.escape(text or '[вложение без текста]')}\n\n"
             f"👉 <a href=\"{dialog_url}\">Открыть диалог в ВК</a>"
         )
-        await tg_bot.send_message(ADMIN_ID, tg_text, parse_mode="HTML", disable_web_page_preview=True)
+        await tg_bot.send_message(admin_id, tg_text, parse_mode="HTML", disable_web_page_preview=True)
 
-    await vk_send_message(
+    await _vk_send(
         session,
         user_id,
         "Приняли! Передали запрос менеджеру — скоро ответим прямо в этом чате.",
-        MAIN_KEYBOARD,
     )
 
 
-async def vk_longpoll_loop(tg_bot) -> None:
-    if not VK_GROUP_TOKEN or not VK_GROUP_ID:
+async def _vk_longpoll_loop(tg_bot) -> None:
+    group_token, _, group_id, _ = _vk_cfg()
+    if not group_token or not group_id:
         logging.warning("VK_GROUP_TOKEN или VK_GROUP_ID не заданы — VK-мост не запущен.")
         return
 
     async with aiohttp.ClientSession() as session:
         server = key = ts = None
-        logging.info("VK Long Poll запущен для группы %s", VK_GROUP_ID)
+        logging.info("VK Long Poll запущен для группы %s", group_id)
 
         while True:
             try:
                 if not server:
-                    lp = await vk_call(session, "groups.getLongPollServer", {"group_id": VK_GROUP_ID})
+                    lp = await _vk_call(session, "groups.getLongPollServer", {"group_id": group_id})
                     resp = lp.get("response")
                     if not resp:
                         await asyncio.sleep(10)
@@ -184,8 +182,7 @@ async def vk_longpoll_loop(tg_bot) -> None:
                 ts = data["ts"]
                 for event in data.get("updates", []):
                     if event.get("type") == "message_new":
-                        msg = event["object"]["message"]
-                        await handle_vk_message(session, tg_bot, msg)
+                        await _vk_handle_message(session, tg_bot, event["object"]["message"])
 
             except asyncio.CancelledError:
                 break
@@ -195,30 +192,24 @@ async def vk_longpoll_loop(tg_bot) -> None:
                 await asyncio.sleep(5)
 
 
-def adapt_post_text_for_vk(text: str) -> str:
-    # Убираем прямые ссылки на Telegram, чтобы ВК не резал охваты
+async def _vk_post_wall(text: str, photo_bytes: Optional[bytes] = None) -> bool:
+    _, user_token, group_id, _ = _vk_cfg()
+    if not user_token or not group_id:
+        return False
+
     cleaned = re.sub(r"https?://t\.me/\S+", "", text)
     cleaned = re.sub(r"@[A-Za-z0-9_]+", "", cleaned).strip()
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    footer = "\n\n📩 Подбор по VIN, масла и шины — пишите в сообщения сообщества."
-    return f"{cleaned}{footer}".strip()
-
-
-async def post_to_vk_wall(text: str, photo_bytes: Optional[bytes] = None) -> bool:
-    if not VK_USER_TOKEN or not VK_GROUP_ID:
-        logging.info("Автопостинг на стену ВК пропущен: не задан VK_USER_TOKEN.")
-        return False
-
-    vk_text = adapt_post_text_for_vk(text)
+    vk_text = f"{cleaned}\n\n📩 Подбор по VIN, масла и шины — пишите в сообщения сообщества.".strip()
     attachments = ""
 
     async with aiohttp.ClientSession() as session:
         if photo_bytes:
-            up = await vk_call(
+            up = await _vk_call(
                 session,
                 "photos.getWallUploadServer",
-                {"group_id": VK_GROUP_ID},
-                token=VK_USER_TOKEN,
+                {"group_id": group_id},
+                token=user_token,
             )
             upload_url = (up.get("response") or {}).get("upload_url")
             if upload_url:
@@ -226,31 +217,49 @@ async def post_to_vk_wall(text: str, photo_bytes: Optional[bytes] = None) -> boo
                 form.add_field("photo", photo_bytes, filename="post.jpg", content_type="image/jpeg")
                 async with session.post(upload_url, data=form, timeout=30) as r:
                     uploaded = await r.json()
-
-                saved = await vk_call(
+                saved = await _vk_call(
                     session,
                     "photos.saveWallPhoto",
                     {
-                        "group_id": VK_GROUP_ID,
+                        "group_id": group_id,
                         "photo": uploaded["photo"],
                         "server": uploaded["server"],
                         "hash": uploaded["hash"],
                     },
-                    token=VK_USER_TOKEN,
+                    token=user_token,
                 )
                 items = saved.get("response") or []
                 if items:
                     attachments = f"photo{items[0]['owner_id']}_{items[0]['id']}"
 
-        res = await vk_call(
+        res = await _vk_call(
             session,
             "wall.post",
             {
-                "owner_id": f"-{VK_GROUP_ID}",
+                "owner_id": f"-{group_id}",
                 "from_group": 1,
                 "message": vk_text,
                 "attachments": attachments,
             },
-            token=VK_USER_TOKEN,
+            token=user_token,
         )
         return "response" in res
+
+
+def setup_vk_bridge(dp, bot):
+    @dp.channel_post()
+    async def _mirror_channel_post_to_vk(message):
+        channel_username = os.getenv("TG_CHANNEL_ID", "@garage_auto_shop").lstrip("@").lower()
+        if (message.chat.username or "").lower() != channel_username:
+            return
+        text = message.text or message.caption or ""
+        photo_bytes = None
+        if message.photo:
+            buf = io.BytesIO()
+            await bot.download(message.photo[-1], destination=buf)
+            photo_bytes = buf.getvalue()
+        if text or photo_bytes:
+            await _vk_post_wall(text, photo_bytes)
+
+    return asyncio.create_task(_vk_longpoll_loop(bot))
+# ==================== VK BRIDGE (КОНЕЦ) ====================
