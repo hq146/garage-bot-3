@@ -7,8 +7,7 @@ import os
 import random
 import re
 import io
-from vk_bridge 
-import vk_longpoll_loop, post_to_vk_wall
+
 
 import aiohttp
 import asyncpg
@@ -1500,6 +1499,7 @@ async def main():
     if not vk_task:
         logger.info("VK_TOKEN / VK_GROUP_ID не заданы — бот ВК не запущен")
     try:
+        vk_task = setup_vk_bridge(dp, bot)
         await dp.start_polling(bot)
     finally:
         if vk_task:
