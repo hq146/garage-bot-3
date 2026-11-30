@@ -6,8 +6,6 @@ import logging
 import os
 import random
 import re
-import io
-
 
 import aiohttp
 import asyncpg
@@ -54,6 +52,11 @@ pool: asyncpg.Pool | None = None
 # Текстовый фолбэк-каталог (используется только если CATALOG_URL не задан)
 FALLBACK_CATALOG = [
     ("Hyundai/Kia Turbo SYN 5W-30 (4л)", "5 350 ₽ · оригинал MOBIS"),
+    ("S-Oil 7 RED #9 SP 5W-30 (4л)", "3 550 ₽ · корейцы и японцы, API SP"),
+    ("S-Oil 7 GOLD #9 C3 5W-30 (4л)", "4 300 ₽ · дизели и моторы с DPF"),
+    ("Liqui Moly Molygen 5W-40 (4л / 5л)", "6 200 ₽ / 7 400 ₽ · VAG 502/505"),
+    ("Liqui Moly Top Tec 4200 5W-30 (4л / 5л)", "7 050 ₽ / 7 550 ₽ · VAG 504/507"),
+    ("Liqui Moly Leichtlauf High Tech 5W-40 (5л)", "7 150 ₽ · VAG 502/505"),
     ("ZIC X9 5W-40 A3/B4 (4л)", "4 650 ₽ · VW, Skoda, Renault, Lada"),
     ("LUKOIL Genesis Armortech 5W-40 (4л)", "4 150 ₽ · VAG, Renault, Vesta/Granta"),
     ("Kixx G1 5W-30 API SP (4л)", "3 850 ₽ · корейцы и японцы"),
@@ -1368,8 +1371,13 @@ VK_HELLO = (
     "Выберите действие на кнопках ниже 👇"
 )
 VK_CATALOG = (
-    "🛒 Ходовые масла и фильтры (1–3 дня, самовывоз в Луганске бесплатно):\n\n"
+    "🛒 Ходовые масла и фильтры (самовывоз в Луганске бесплатно):\n\n"
     "• Hyundai/Kia Turbo SYN 5W-30 (4л) — 5 350 ₽\n"
+    "• S-Oil 7 RED #9 SP 5W-30 (4л) — 3 550 ₽\n"
+    "• S-Oil 7 GOLD #9 C3 5W-30 (4л) — 4 300 ₽\n"
+    "• Liqui Moly Molygen 5W-40 — 6 200 ₽ (4л) / 7 400 ₽ (5л)\n"
+    "• Liqui Moly Top Tec 4200 5W-30 — 7 050 ₽ (4л) / 7 550 ₽ (5л)\n"
+    "• Liqui Moly Leichtlauf High Tech 5W-40 (5л) — 7 150 ₽\n"
     "• ZIC X9 5W-40 A3/B4 (4л) — 4 650 ₽\n"
     "• LUKOIL Genesis Armortech 5W-40 (4л) — 4 150 ₽\n"
     "• Kixx G1 5W-30 API SP (4л) — 3 850 ₽\n"
@@ -1499,7 +1507,6 @@ async def main():
     if not vk_task:
         logger.info("VK_TOKEN / VK_GROUP_ID не заданы — бот ВК не запущен")
     try:
-        vk_task = setup_vk_bridge(dp, bot)
         await dp.start_polling(bot)
     finally:
         if vk_task:
